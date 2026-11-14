@@ -14,7 +14,6 @@ import { finalConfig } from '@/finaldrip'
 import { kitConfig } from '@/kitdrip'
 import { workoutConfig } from '@/workoutdrip'
 import { mylaporeConfig } from '@/mylaporedrip'
-import { fsConfig } from '@/fsdrip'
 
 export const ALL_DRIPS: DripConfig[] = [
   nrConfig,
@@ -24,5 +23,4 @@ export const ALL_DRIPS: DripConfig[] = [
   kitConfig,
   workoutConfig,
   mylaporeConfig,
-  fsConfig,
 ]
