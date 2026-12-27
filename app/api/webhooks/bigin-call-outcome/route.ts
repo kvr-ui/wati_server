@@ -7,6 +7,7 @@ import { runDripBatch } from '@/dripcore/runner'
 import { cancelDrip, requeueNow } from '@/dripcore/enroll'
 import { ALL_DRIPS } from '@/lib/drips'
 import type { DripConfig } from '@/dripcore/config'
+import { recordContactTags, type TagChange } from '@/lib/contactTags'
 import { isExcludedLead, recordLeadSource, readLeadSource } from '@/lib/leadSource'
 
 export const dynamic = 'force-dynamic'
@@ -163,10 +164,9 @@ export async function POST(request: Request) {
   //
   // CA_Status is still NOT consulted. It holds the student's course level, which happens to also
   // read "Intermediate" — but the Intermediate campaign keys off the Tag, like every other one.
-  const outcome =
-    str(body.outcome, body.Outcome, body.Call_Result, body.callResult, body.Call_Status, body.Status, body.status) ||
-    labels(body.Tag) ||
-    labels(body.tag)
+  const explicitOutcome = str(body.outcome, body.Outcome, body.Call_Result, body.callResult, body.Call_Status, body.Status, body.status)
+  const tagLabels = labels(body.Tag) || labels(body.tag)
+  const outcome = explicitOutcome || tagLabels
   const callId = str(body.callId, body.call_id, body.Call_Id, body.id, body.Id) || undefined
 
   // An empty tag means "the tag was taken off" only if the flow actually sent a Tag field. A
@@ -176,7 +176,7 @@ export async function POST(request: Request) {
 
   console.log(`${TAG} extracted:`, JSON.stringify({ phone, name, outcome, callId, tagFieldPresent }))
 
-  // Acknowledged, not rejected. This webhook fires on EVERY tag change on a contact — including
+  // Acknowledged, not rejected. This webhook fires on EVERY edit to a contact — including
   // a tag being REMOVED, which legitimately arrives with an empty Tag array. That is nothing to
   // act on rather than a failure, and Zoho would otherwise mark the whole run failed and retry.
   //
@@ -187,6 +187,25 @@ export async function POST(request: Request) {
     console.warn(`${TAG} no usable phone — nothing to do`)
     return reply(200, { success: true, action: 'ignored', detail: 'no usable phone in payload', receivedKeys: Object.keys(body) })
   }
+
+  // Which tags are new since the last webhook about this contact. Recorded before anything can
+  // return early, so the stored tags always follow Bigin.
+  let tagChange: TagChange | undefined
+  if (tagFieldPresent) {
+    // `callId` is Bigin's CONTACT id under another name (see the note in dripcore/enroll.ts), so it
+    // counts here too. Missing it would key the contact by phone, and every old tag would look new.
+    const contactId = str(body.contactId, body.Contact_ID) || callId
+    const tags = tagLabels.split(/[,;|]/).map((t) => t.trim()).filter(Boolean)
+    try {
+      tagChange = await recordContactTags(contactId, phone, tags)
+    } catch (error) {
+      console.error(`${TAG} tag comparison failed`, error)
+      return reply(502, { error: 'Failed to compare tags' })
+    }
+    console.log(`${TAG} newly added tags: ${JSON.stringify(tagChange.added)}`)
+  }
+  // Zoho retries a 502, and the retry has to see the same tags as new again.
+  const undoTags = () => tagChange?.undo().catch((error) => console.error(`${TAG} could not restore tags`, error))
 
   // Foundation School leads get no WhatsApp at all. The source is recorded first so the stored
   // value — which the scheduled jobs check — follows Bigin, then checked from the store so a
@@ -204,10 +223,11 @@ export async function POST(request: Request) {
     }
   } catch (error) {
     console.error(`${TAG} lead source check failed`, error)
+    await undoTags()
     return reply(502, { error: 'Failed to check lead source' })
   }
 
-  const input: TagWebhookInput = { phone, name, outcome, callId, tagFieldPresent }
+  const input: TagWebhookInput = { phone, name, outcome, callId, tagFieldPresent, addedTags: explicitOutcome ? undefined : tagChange?.added.join(',') }
 
   // Every campaign in lib/drips.ts sees the same payload and decides for itself. They are
   // independent: a lead tagged `NR,Intermediate` enrols in both and gets both sequences, and
@@ -226,6 +246,7 @@ export async function POST(request: Request) {
     // retry the whole payload. That is safe: a repeat while a drip is active is `already_active`
     // and a repeat after it ended is `cooldown`, so no lead is enrolled or messaged twice.
     console.error(`${TAG} enrolment failed`, error)
+    await undoTags()
     return reply(502, { error: 'Failed to process call outcome', campaigns })
   }
 

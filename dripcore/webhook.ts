@@ -12,17 +12,21 @@ export type TagWebhookInput = {
   // Whether the payload carried a `Tag` key AT ALL, which is not the same as carrying an empty
   // one. See the tag-removal branch below.
   tagFieldPresent: boolean
+  // The tags that were not on the contact last time, comma-joined. Undefined when the payload
+  // reports an explicit outcome instead of tags: that is an event, with nothing to compare.
+  addedTags?: string
 }
 
 // One campaign's decision about one webhook.
 //
-// Bigin fires on EVERY tag change and sends every tag the contact carries, so the same payload
-// reaches every campaign and each one asks only "is my trigger tag still on this contact?".
+// Bigin fires on ANY edit to a contact and sends every tag it carries, so the same payload reaches
+// every campaign. Each one starts only if its trigger tag was JUST ADDED, and stops once its
+// trigger tag is gone.
 // That is what makes the campaigns independent: a lead tagged `NR,Intermediate` is a trigger for
 // both, and removing one tag ends only that one's chase.
 export async function handleTagWebhook(cfg: DripConfig, input: TagWebhookInput): Promise<EnrollResult> {
   const { logTag, envPrefix, id: campaign } = cfg.campaign
-  const { phone, name, outcome, callId, tagFieldPresent } = input
+  const { phone, name, outcome, callId, tagFieldPresent, addedTags } = input
 
   // An empty trigger list makes every tag look like "not ours", which would enrol nobody and
   // cancel every running drip on the next tag change — quietly, with clean logs and 200s.
@@ -57,6 +61,14 @@ export async function handleTagWebhook(cfg: DripConfig, input: TagWebhookInput):
   console.log(
     `${logTag} outcome "${outcome}" -> ${isTrigger ? 'TRIGGER (enrol)' : stopped ? 'STOP tag (ends the chase)' : 'not this campaign (no drip)'}`,
   )
+
+  // The trigger tag was already there before this edit — the lead filled in the website form, or
+  // someone changed another field. Nothing new to message about, and any drip already running
+  // carries on as it was.
+  if (isTrigger && addedTags !== undefined && !cfg.isTriggerTag(addedTags)) {
+    console.log(`${logTag} trigger tag was already on the contact — not sending`)
+    return { action: 'ignored', phone, campaign, detail: 'trigger tag is not newly added' }
+  }
 
   return enrollFromTagOutcome(cfg, { phone, name, outcome, callId, isTrigger })
 }

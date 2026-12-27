@@ -55,6 +55,7 @@ POST /api/webhooks/bigin-call-outcome     (unauthenticated)
       ├─ call id already seen ──────────────────► no-op (Zoho Flow replay)
       ├─ no tag at all (tag removed) ───────────► cancel active drip ("tag_removed")
       ├─ outcome not in NR_DRIP_NR_OUTCOMES ────► cancel active drip ("tag_changed")
+      ├─ NR was already on the contact ─────────► no-op (form re-submit, any other edit)
       ├─ drip already active ───────────────────► record the extra attempt, keep the schedule
       ├─ finished within the re-enrol cooldown ─► no-op
       └─ otherwise ─────────────────────────────► enrol: state=due, step=0, dueAt=now
@@ -70,6 +71,20 @@ POST /api/webhooks/bigin-call-outcome     (unauthenticated)
 
 Each step's `dueAt` is computed from `enrolledAt`, so a paused cron or a long quiet-hours gap
 never compresses the sequence — steps land on their absolute schedule instead of bunching up.
+
+## Only a newly added tag sends
+
+Bigin fires the webhook on any edit to a contact, not only a tag change. `lib/contactTags.ts` keeps
+each contact's last known tags in `bigin_contact_tags`, and every campaign starts only when its tag
+was not there before. To send again, remove the tag in Bigin, save, and add it back.
+
+A contact with no stored tags counts as new, so load the existing ones just before a first deploy
+and again straight after it:
+
+```bash
+node --env-file=.env scripts/seed-contact-tags.mjs            # preview
+node --env-file=.env scripts/seed-contact-tags.mjs --apply
+```
 
 ## State machine
 
@@ -93,7 +108,7 @@ Terminal states: `completed`, `cancelled` (replied / tag_changed / tag_removed /
 | `NR_DRIP_TEMPLATE_1..3` | — | Approved template name per step. Required in practice. |
 | `NR_DRIP_TEMPLATE_PARAMS_1..3` | `name` | Variables to send with that step's template. `none` for a template with no variables. |
 | `NR_DRIP_URL` | the lead's VSL link | Where the copy points — usually a booking/callback page. |
-| `NR_DRIP_REENROLL_AFTER_HOURS` | `0` | Hours before a finished drip may restart. **0 = off**, which is what production runs: every tag change sends. Set to `168` to restore the one-week guard. |
+| `NR_DRIP_REENROLL_AFTER_HOURS` | `0` | Hours before a finished drip may restart. **0 = off**, which is what production runs: every newly added tag sends. Set to `168` to restore the one-week guard. |
 | `NR_DRIP_QUIET_START_IST` | `21` | Quiet hours begin (Asia/Kolkata). |
 | `NR_DRIP_QUIET_END_IST` | `9` | Quiet hours end. |
 | `NR_DRIP_BATCH` | `25` | Max leads per run. |
